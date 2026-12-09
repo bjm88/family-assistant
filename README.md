@@ -945,6 +945,18 @@ unverified apps; the app owner can always click "Advanced → Go to
 3. Disconnect + reconnect from the admin UI. The new refresh token
    issued under Production status is good indefinitely.
 
+**Hourly check.** Once an hour the backend
+(`services/google_keepalive.py`) uses every stored Google grant to
+mint a new access token: Avi's own account, and each person's Google
+Contacts connection (6b-2). That keeps each grant in use, so Google's
+six-month idle expiry never applies, and it shows whether Google gave
+the grant an end date. It cannot extend a Testing-mode grant. Only
+going through Google's consent screen again issues a new refresh
+token. When a grant is within two days of its end date, or has stopped
+working, one Telegram message (SMS as a fallback) says so and links to
+the reconnect page. It goes to the parents for Avi's account, and to
+the connection's owner for a contacts connection.
+
 ### 6b-2. Contacts (each person's own address book)
 
 Avi can add people to a family member's contacts, or update the entry
@@ -1007,7 +1019,8 @@ there is no delete in the code. The grant is stored Fernet-encrypted in
 `contact_provider_connections`, is separate from Avi's Gmail token, and
 can be removed from the same card (or at
 <https://myaccount.google.com/permissions>). The 7-day Testing-mode
-token lifetime described above applies here too.
+token lifetime described above applies here too, and the same hourly
+check covers every contacts connection.
 
 `CONTACTS_DEFAULT_PROVIDER` (default `google`) picks the address book
 Avi uses. The provider interface lives in

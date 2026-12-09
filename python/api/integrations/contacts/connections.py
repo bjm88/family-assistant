@@ -353,6 +353,50 @@ def _live_google_credentials(
     return creds
 
 
+def refresh_google_connection(
+    db: Session, row: models.ContactProviderConnection
+) -> google_oauth.TokenRefresh:
+    """Mint a new access token for a stored grant now (the hourly keep-alive).
+
+    Using the refresh token keeps Google's six-month idle expiry from
+    applying to an address book nobody has touched for a while, and the
+    answer says whether the grant has a fixed end date. When Google
+    refuses the grant the row is flagged and :class:`ContactsAuthExpired`
+    is raised with Google's reason; anything else is a
+    :class:`ContactsError` worth retrying later.
+    """
+    stored = row.credentials_encrypted
+    creds = _google_credentials(row)
+    try:
+        result = google_oauth.refresh_access_token(creds)
+    except google_oauth.GoogleRefreshRevoked as exc:
+        if not _grant_unchanged(db, row, stored):
+            # Reconnected while Google was being asked: the refusal was
+            # for the old grant, so it says nothing about the new one.
+            raise ContactsError(
+                "The connection changed while it was being checked."
+            ) from exc
+        _flag_reconnect(db, row)
+        raise ContactsAuthExpired(row.provider, str(exc)) from exc
+    except google_oauth.GoogleOAuthError as exc:
+        raise ContactsError(str(exc)) from exc
+    if _grant_unchanged(db, row, stored):
+        row.credentials_encrypted = encrypt_str(creds.to_json())
+        row.token_expires_at = google_oauth._expiry_to_aware(creds)
+        db.commit()
+    return result
+
+
+def _grant_unchanged(
+    db: Session, row: models.ContactProviderConnection, stored: bytes
+) -> bool:
+    """False when the stored grant was replaced while Google was being
+    asked (the person reconnected, or Avi refreshed it mid-request) —
+    what is stored now is newer and must not be overwritten or flagged."""
+    db.refresh(row)
+    return bytes(row.credentials_encrypted) == bytes(stored)
+
+
 def _flag_reconnect(db: Session, row: models.ContactProviderConnection) -> None:
     row.needs_reconnect = True
     db.commit()
