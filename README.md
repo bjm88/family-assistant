@@ -543,7 +543,7 @@ Mac fires **zero** times instead of every 2.5 s.
 | File uploads | `python-multipart` · Pillow | Photo + document ingest |
 | HTTP client | **`httpx`** | Streaming Ollama, Gmail, Calendar, Twilio, Telegram, Slack, Doorbird |
 | Face recognition | **InsightFace** · `onnxruntime` · OpenCV | ArcFace 512-d embeddings, CoreML provider on Apple Silicon |
-| Text-to-speech | **kokoro-onnx** · `soundfile` · `espeakng-loader` | Kokoro-82M neural voices, 24 kHz mono WAV, ONNX Runtime (~330 MB weights) |
+| Text-to-speech | **ElevenLabs** API (default) · **kokoro-onnx** · `soundfile` · `espeakng-loader` | Pluggable voice adapters (`AI_VOICE_ADAPTER`); both emit 24 kHz mono WAV. Kokoro-82M runs locally on ONNX Runtime (~330 MB weights) and is the fallback |
 | Concurrency | `asyncio` · `concurrent.futures.ThreadPoolExecutor` | Long-poll inbox loops on the event loop, heavy agent runs on a bounded background pool |
 | Image gen (optional) | `google-genai` | Avatar generation for Avi's profile image |
 | Google APIs | `google-auth` · `google-auth-oauthlib` · raw REST via `httpx` | Gmail send/list/get + Calendar free/busy + OAuth refresh |
@@ -595,7 +595,8 @@ Mac fires **zero** times instead of every 2.5 s.
 |---|---|
 | **Ollama** | Serves both LLMs on `localhost:11434`. Heavy model `AI_OLLAMA_MODEL` (default `gemma4:26b`) drives the agent; lightweight `AI_OLLAMA_FAST_MODEL` (default `gemma4:e2b`) generates fast acks and other structured one-shots. Ollama serializes per-loaded-model unless `OLLAMA_NUM_PARALLEL>1`; idle models unload after 5 min by default (`keep_alive`). |
 | **InsightFace (buffalo_l)** | Face detection + 512-d ArcFace embeddings. First run downloads ~300 MB into `~/.insightface/`. Uses CoreML provider when `AI_MAC_STUDIO_OPTIMIZED=true` (default). |
-| **Kokoro-82M (kokoro-onnx)** | Neural text-to-speech for Avi's spoken greetings + follow-up questions. Weights (~330 MB total: `kokoro-v1.0.onnx` + `voices-v1.0.bin`) are lazy-downloaded on first `/api/aiassistant/tts` call into `resources/models/kokoro/`. Cached synthesis results live in `resources/family/tts_cache/` so repeat phrases return in ~8 ms. Voice is picked from the assistant's `gender` (female → `af_bella`, male → `am_adam`) or forced via `AI_TTS_VOICE`. |
+| **Kokoro-82M (kokoro-onnx)** | Neural text-to-speech for Avi's spoken greetings + follow-up questions. Weights (~330 MB total: `kokoro-v1.0.onnx` + `voices-v1.0.bin`) are lazy-downloaded on first `/api/aiassistant/tts` call into `resources/models/kokoro/`. Cached synthesis results live in `resources/family/tts_cache/` so repeat phrases return in ~8 ms. Voice is picked from the assistant's `gender` (female → `af_bella`, male → `am_adam`) or forced via `AI_KOKORO_VOICE`. Used when `AI_VOICE_ADAPTER=kokoro`, or as the fallback when ElevenLabs is unavailable. |
+| **ElevenLabs** | Default cloud voice adapter (`AI_VOICE_ADAPTER=elevenlabs`). Voice from `AI_ELEVENLABS_VOICE` (premade name or Voice Library id; `auto` → Sarah / Will by assistant gender), model `AI_ELEVENLABS_MODEL` (`eleven_flash_v2_5` for low latency). Shares the same disk cache. Audition voices with `uv run python scripts/voice_samples.py`. |
 
 ## Running
 
@@ -823,13 +824,24 @@ BRAVE_SEARCH_API_KEY=
 TAVILY_API_KEY=
 AI_WEB_SEARCH_DEFAULT_LIMIT=5
 
-# Text-to-speech (Kokoro-82M). First `/tts` call lazy-downloads ~330 MB.
+# Text-to-speech. AI_VOICE_ADAPTER picks the voice adapter:
+#   elevenlabs — cloud, most natural (needs ELEVENLABS_API_KEY)
+#   kokoro     — local Kokoro-82M; first `/tts` call lazy-downloads ~330 MB
+# The fallback adapter renders the clip if the primary one errors.
 AI_TTS_ENABLED=true
-AI_TTS_ENGINE=kokoro
+AI_VOICE_ADAPTER=elevenlabs
+AI_VOICE_FALLBACK_ADAPTER=kokoro
+AI_TTS_SPEED=1.0
+
+ELEVENLABS_API_KEY=
+# Premade name (sarah, george, laura, ...) or any voice id from
+# https://elevenlabs.io/app/voice-library. "auto" picks by assistant gender.
+AI_ELEVENLABS_VOICE=auto
+AI_ELEVENLABS_MODEL=eleven_flash_v2_5
+
 # "auto" lets the assistant's gender pick the voice pack. Override
 # with any Kokoro voice name (af_bella, af_nicole, am_adam, bm_lewis, ...).
-AI_TTS_VOICE=auto
-AI_TTS_SPEED=1.0
+AI_KOKORO_VOICE=auto
 AI_TTS_MODEL_DIR=./resources/models/kokoro
 ```
 
@@ -1373,7 +1385,7 @@ family-assistant/
 │   │   ├── prompts.py · rag.py · schema_catalog.py    system-prompt + RAG builders
 │   │   ├── session.py             find_or_create per-surface LiveSession
 │   │   ├── face.py · enrollment.py InsightFace wrapper, embedding cache, cosine match
-│   │   └── tts.py                 Kokoro-82M ONNX, voice by gender, disk cache
+│   │   └── voice/                 TTS adapters (elevenlabs, kokoro), fallback, disk cache
 │   ├── games/
 │   │   ├── catalog.py             the games on offer + turkey styles and shirt colors
 │   │   ├── turkey_tictactoe.py    rules: 5 x 10 board, four in a row

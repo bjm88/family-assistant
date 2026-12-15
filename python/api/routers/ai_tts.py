@@ -4,7 +4,9 @@ All responses are ``audio/wav``. The UI plays them via a standard
 ``<audio>`` element fed an object URL — works over any LAN, still comes
 out of the Mac Studio speakers when the browser is on the same machine.
 
-``/tts/status`` is the cheap probe for the header badge.
+The rendering adapter (ElevenLabs, Kokoro) is chosen by
+``AI_VOICE_ADAPTER``. ``/tts/status`` is the cheap probe for the header
+badge.
 """
 
 from __future__ import annotations
@@ -14,7 +16,7 @@ import logging
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 
-from ..ai import tts
+from ..ai import voice
 from ..auth import require_user
 
 logger = logging.getLogger(__name__)
@@ -33,22 +35,22 @@ class SynthesizeRequest(BaseModel):
     voice: str | None = None
     speed: float | None = Field(default=None, ge=0.5, le=2.0)
     gender_hint: str | None = Field(default=None, max_length=32)
+    adapter: str | None = Field(default=None, max_length=32)
 
 
 class StatusResponse(BaseModel):
     enabled: bool
     engine: str
+    fallback_engine: str | None
     default_voice: str
-    model_present: bool
-    voices_present: bool
-    model_path: str
-    voices_path: str
+    ready: bool
     initialized: bool
+    detail: str
 
 
 @router.get("/tts/status", response_model=StatusResponse)
 def tts_status() -> StatusResponse:
-    return StatusResponse(**tts.status())
+    return StatusResponse(**voice.status())
 
 
 @router.post(
@@ -56,19 +58,20 @@ def tts_status() -> StatusResponse:
     responses={
         200: {
             "content": {"audio/wav": {}},
-            "description": "A Kokoro-synthesised WAV clip.",
+            "description": "A synthesised WAV clip.",
         }
     },
 )
 def synthesize(payload: SynthesizeRequest) -> Response:
     try:
-        result = tts.synthesize(
+        result = voice.synthesize(
             payload.text,
             voice=payload.voice,
             speed=payload.speed,
             gender_hint=payload.gender_hint,
+            adapter=payload.adapter,
         )
-    except tts.TtsUnavailable as e:
+    except voice.TtsUnavailable as e:
         raise HTTPException(status_code=503, detail=str(e))
 
     headers = {

@@ -69,7 +69,7 @@ from .. import models
 from ..config import get_settings
 from ..db import SessionLocal
 from . import agent as agent_loop
-from . import agent_drain, authz, family_qa_router, prompts as prompts_mod
+from . import agent_drain, authz, calendar_direct, family_qa_router, prompts as prompts_mod
 from . import time_context
 from . import tools as agent_tools
 from . import web_search_shortcut
@@ -913,14 +913,43 @@ async def try_triage(
 
     Per-surface gates (``allow_*``) let callers opt out of individual
     paths. Example: the live chat surface skips ``FAMILY_QA`` for
-    admins and sensitive-identifier asks because the fast tier's
-    training doesn't include the admin-bypass examples and would
-    refuse a question the heavy agent (with its tool-layer privacy
-    gate) can answer correctly.
+    sensitive-identifier asks so the heavy agent's tool-layer privacy
+    gate makes the call. Admins may use ``FAMILY_QA``; an admin
+    refusal from the fast tier falls through to heavy.
     """
     text = (user_message or "").strip()
     if not text:
         return TriageResult(label=LABEL_HEAVY)
+
+    if allow_action and get_settings().AI_FAST_ACTION_SHORTCUT_ENABLED:
+        try:
+            direct = await calendar_direct.try_answer(
+                text,
+                family_id=family_id,
+                person_id=person_id,
+                assistant_id=assistant_id,
+                requestor_is_admin=requestor_is_admin,
+                reply_channel=agent_task_kind,
+                system_prompt_builder=lambda db: _build_fast_action_system_prompt(
+                    db,
+                    intent=LABEL_CALENDAR_LIST,
+                    family_id=family_id,
+                    speaker_person_id=person_id,
+                    surface_label=surface_label,
+                    requestor_is_admin=requestor_is_admin,
+                ),
+            )
+        except Exception:  # noqa: BLE001 - direct path never breaks triage
+            logger.exception("[triage] calendar_direct crashed — continuing")
+            direct = None
+        if direct:
+            return TriageResult(
+                label=LABEL_CALENDAR_LIST,
+                reply=direct,
+                used_path="calendar_direct",
+                intent=LABEL_CALENDAR_LIST,
+                used_model=llm.fast_model(),
+            )
 
     try:
         label = await classify_triage(text)

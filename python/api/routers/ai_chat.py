@@ -44,11 +44,15 @@ from ..ai import sensitive_intent
 from ..ai import session as live_session
 from ..ai import sql_tool
 from ..ai import tools as agent_tools
+from ..ai import voice
 from ..config import get_settings
 from ..db import SessionLocal, get_db
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="", tags=["ai_chat"])
+
+# Strong refs so fire-and-forget tasks aren't garbage-collected mid-run.
+_background_tasks: set[asyncio.Task] = set()
 
 
 # ---------- Schemas -------------------------------------------------------
@@ -204,9 +208,15 @@ async def warmup(_: CurrentUser = Depends(require_user)) -> WarmupResponse:
     blocks until both pings finish, so the UI can show a clear
     "models warm" indicator.
 
-    No DB session, no auth — pure Ollama plumbing.
+    Also renders the instant-ack phrases into the TTS cache in the
+    background so the first spoken "Looking that up." is instant.
     """
     settings = get_settings()
+    task = asyncio.create_task(
+        asyncio.to_thread(voice.prewarm, fast_ack.all_heuristic_acks())
+    )
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
     if not llm.ollama_warmup_enabled():
         return WarmupResponse(
             heavy=llm._model(),
@@ -748,9 +758,7 @@ async def chat(
     payload_family_id = payload.family_id
     payload_person_id = payload.recognized_person_id
     payload_session_id = payload.live_session_id
-    allow_family_qa_for_caller = (
-        not is_sensitive_ask and not requestor_is_admin
-    )
+    allow_family_qa_for_caller = not is_sensitive_ask
 
     async def event_stream():
         # 1. Instant heuristic ack — pure Python, ~10 µs. The user
