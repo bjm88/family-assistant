@@ -393,29 +393,30 @@ _REVOKED_ERRORS = {"invalid_grant", "unauthorized_client", "invalid_client"}
 
 
 @dataclass(frozen=True)
-class RefreshResult:
+class TokenRefresh:
     access_expires_at: datetime
     # Only set when Google gave the grant a fixed lifetime — e.g. the
     # OAuth app is in "Testing" (7 days) or the user picked time-limited
     # access. None means the refresh token lives until revoked.
     refresh_token_expires_at: Optional[datetime]
+
+
+@dataclass(frozen=True)
+class RefreshResult(TokenRefresh):
     email: Optional[str]
     scopes: Tuple[str, ...]
 
 
-def force_refresh(db: Session, assistant_id: int) -> RefreshResult:
-    """Mint a new access token now and verify it with Google's tokeninfo.
+def refresh_access_token(creds: Credentials) -> TokenRefresh:
+    """Mint a new access token for ``creds`` now, updating it in place.
 
     Talks to the token endpoint directly instead of ``creds.refresh()``
     because google-auth drops ``refresh_token_expires_in``, which is how
     we spot a refresh token that will die on a schedule. Raises
     :class:`GoogleRefreshRevoked` when a reconnect is needed and
-    :class:`GoogleOAuthError` for transient failures.
+    :class:`GoogleOAuthError` for transient failures. Shared by Avi's own
+    grant and each person's contacts grant; the caller stores ``creds``.
     """
-    row = load_credentials_row(db, assistant_id)
-    if row is None:
-        raise GoogleNotConnected("Assistant has not connected a Google account yet.")
-    creds = _blob_to_credentials(row.token_payload_encrypted)
     if not creds.refresh_token:
         raise GoogleRefreshRevoked("No refresh token is stored; reconnect Google.")
 
@@ -450,9 +451,25 @@ def force_refresh(db: Session, assistant_id: int) -> RefreshResult:
     if data.get("refresh_token"):
         creds._refresh_token = data["refresh_token"]
     rt_expires_in = data.get("refresh_token_expires_in")
-    refresh_expires_at = (
-        now + timedelta(seconds=int(rt_expires_in)) if rt_expires_in else None
+    return TokenRefresh(
+        access_expires_at=_expiry_to_aware(creds) or now,
+        refresh_token_expires_at=(
+            now + timedelta(seconds=int(rt_expires_in)) if rt_expires_in else None
+        ),
     )
+
+
+def force_refresh(db: Session, assistant_id: int) -> RefreshResult:
+    """Mint a new access token now and verify it with Google's tokeninfo.
+
+    Raises :class:`GoogleRefreshRevoked` when a reconnect is needed and
+    :class:`GoogleOAuthError` for transient failures.
+    """
+    row = load_credentials_row(db, assistant_id)
+    if row is None:
+        raise GoogleNotConnected("Assistant has not connected a Google account yet.")
+    creds = _blob_to_credentials(row.token_payload_encrypted)
+    refreshed = refresh_access_token(creds)
 
     row.token_payload_encrypted = _credentials_to_blob(creds)
     row.token_expires_at = _expiry_to_aware(creds)
@@ -470,8 +487,8 @@ def force_refresh(db: Session, assistant_id: int) -> RefreshResult:
         )
     payload = info.json()
     return RefreshResult(
-        access_expires_at=_expiry_to_aware(creds) or now,
-        refresh_token_expires_at=refresh_expires_at,
+        access_expires_at=refreshed.access_expires_at,
+        refresh_token_expires_at=refreshed.refresh_token_expires_at,
         email=payload.get("email"),
         scopes=tuple((payload.get("scope") or "").split()),
     )

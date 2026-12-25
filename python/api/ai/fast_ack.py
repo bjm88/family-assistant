@@ -386,6 +386,11 @@ _HEURISTIC_BUCKETS: tuple[tuple[tuple[str, ...], str], ...] = (
 )
 
 
+def all_heuristic_acks() -> list[str]:
+    """Every string :func:`heuristic_ack` can return (for TTS pre-warming)."""
+    return list(dict.fromkeys([ack for _, ack in _HEURISTIC_BUCKETS] + ["Working on it."]))
+
+
 def heuristic_ack(last_user_message: Optional[str]) -> str:
     """Pick a generic but vaguely-relevant ack string in microseconds.
 

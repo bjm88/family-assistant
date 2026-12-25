@@ -209,6 +209,32 @@ def _looks_like_escalation(text: str) -> bool:
     return any(tok in low for tok in _ESCALATION_TOKENS)
 
 
+# The fast tier wasn't trained on the admin-bypass examples and can
+# refuse an admin the heavy agent would answer (its tool-layer privacy
+# gate knows about admins), so admin refusals fall through to heavy.
+_REFUSAL_TOKENS = (
+    "can't share",
+    "cannot share",
+    "can't provide",
+    "cannot provide",
+    "not able to share",
+    "unable to share",
+    "not authorized",
+    "not authorised",
+    "don't have permission",
+    "do not have permission",
+    "not allowed to share",
+    "privacy",
+)
+
+
+def _looks_like_refusal(text: str) -> bool:
+    low = (text or "").strip().lower()
+    if len(low) > 300:
+        return False
+    return any(tok in low for tok in _REFUSAL_TOKENS)
+
+
 # ---------------------------------------------------------------------------
 # Classifier
 # ---------------------------------------------------------------------------
@@ -476,6 +502,15 @@ async def run(
     if _looks_like_escalation(answer):
         logger.info(
             "[family_qa] model self-escalated duration_ms=%d reply=%r — "
+            "falling through to heavy",
+            duration_ms,
+            answer[:120],
+        )
+        return None
+
+    if requestor_is_admin and _looks_like_refusal(answer):
+        logger.info(
+            "[family_qa] admin refusal duration_ms=%d reply=%r — "
             "falling through to heavy",
             duration_ms,
             answer[:120],

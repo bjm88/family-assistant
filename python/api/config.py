@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
 
-from pydantic import Field, field_validator
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -231,22 +231,47 @@ class Settings(BaseSettings):
     # Where InsightFace stores downloaded model packs (~300 MB on first run).
     AI_INSIGHTFACE_HOME: Optional[str] = None
 
-    # ---- Local text-to-speech ------------------------------------------
-    # Master switch for on-device TTS. When false the ``/tts`` endpoint
-    # still responds but returns 503, and the UI falls back to silent text.
+    # ---- Text-to-speech (voice adapters) -------------------------------
+    # Master switch for TTS. When false the ``/tts`` endpoint still
+    # responds but returns 503, and the UI falls back to silent text.
     AI_TTS_ENABLED: bool = True
-    # Which engine to use. Only "kokoro" is implemented today; "chattts"
-    # is reserved for a richer expressive voice later.
-    AI_TTS_ENGINE: str = "kokoro"
-    # Default voice pack. Kokoro ships dozens (af_bella, af_nicole,
-    # am_adam, bm_lewis, …). The assistant's ``gender`` picks a gendered
-    # default when this is left at "auto".
-    AI_TTS_VOICE: str = "auto"
+    # Primary voice adapter: "elevenlabs" (cloud) or "kokoro" (local).
+    AI_VOICE_ADAPTER: str = Field(
+        default="elevenlabs",
+        validation_alias=AliasChoices("AI_VOICE_ADAPTER", "AI_TTS_ENGINE"),
+    )
+    # Adapter used when the primary one errors at request time. Empty
+    # string disables fallback.
+    AI_VOICE_FALLBACK_ADAPTER: str = "kokoro"
     # Playback speed multiplier. 1.0 = natural, 1.1 feels a touch snappier.
+    # ElevenLabs clamps this to 0.7–1.2.
     AI_TTS_SPEED: float = 1.0
+
+    # Kokoro voice pack (af_bella, af_nicole, am_adam, bm_lewis, …). The
+    # assistant's ``gender`` picks a gendered default when "auto".
+    AI_KOKORO_VOICE: str = Field(
+        default="auto",
+        validation_alias=AliasChoices("AI_KOKORO_VOICE", "AI_TTS_VOICE"),
+    )
     # Where Kokoro ONNX weights + voice pack live. Lazy-downloaded on
     # first use. Relative paths are resolved against the project root.
     AI_TTS_MODEL_DIR: str = "./resources/models/kokoro"
+
+    ELEVENLABS_API_KEY: str = Field(
+        default="",
+        validation_alias=AliasChoices("ELEVENLABS_API_KEY", "ELEVANLABS_API_KEY"),
+    )
+    # A premade voice name (sarah, george, laura, …) or any voice id from
+    # https://elevenlabs.io/app/voice-library. "auto" picks by gender.
+    AI_ELEVENLABS_VOICE: str = "auto"
+    # eleven_flash_v2_5 is the lowest-latency model; eleven_multilingual_v2
+    # sounds richer but is slower.
+    AI_ELEVENLABS_MODEL: str = "eleven_flash_v2_5"
+    AI_ELEVENLABS_STABILITY: float = 0.5
+    AI_ELEVENLABS_SIMILARITY: float = 0.75
+    AI_ELEVENLABS_STYLE: float = 0.0
+    AI_ELEVENLABS_SPEAKER_BOOST: bool = True
+    AI_ELEVENLABS_TIMEOUT_S: float = 15.0
 
     # Minutes of inactivity after which a live AI-assistant session is
     # automatically closed with end_reason="timeout". Activity = new
@@ -606,6 +631,9 @@ class Settings(BaseSettings):
     # TASK_UPDATE / NONE and the heavy agent handles NONE plus every
     # surface failure path.
     AI_FAST_ACTION_SHORTCUT_ENABLED: bool = True
+    # Answer unambiguous "what's on my calendar <day>" asks without the
+    # classifier or tool-choice round trips (see ai/calendar_direct.py).
+    AI_CALENDAR_DIRECT_ENABLED: bool = True
     # Ollama tag used for both the classifier AND the per-intent
     # micro-agent loop. Empty (default) falls back to
     # the fast tier of whichever provider answers. A provider-specific

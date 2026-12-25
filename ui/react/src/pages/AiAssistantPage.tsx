@@ -93,10 +93,11 @@ type FaceStatus = {
 type TtsStatus = {
   enabled: boolean;
   engine: string;
+  fallback_engine: string | null;
   default_voice: string;
-  model_present: boolean;
-  voices_present: boolean;
+  ready: boolean;
   initialized: boolean;
+  detail: string;
 };
 
 type RecognizeCandidate = {
@@ -184,10 +185,10 @@ const ECHO_GRACE_MS = 700;
 // people pause mid-sentence to think. We wait an additional
 // SUBMIT_DEBOUNCE_MS after the *last* final or interim result before
 // actually sending; any new audio (interim OR final) cancels and restarts
-// the timer. Net effect: a continuous talker submits ~1.8 s after they
+// the timer. Net effect: a continuous talker submits ~1.3 s after they
 // genuinely stop, while back-to-back final chunks accumulate into one
 // message instead of firing N separate sends.
-const SUBMIT_DEBOUNCE_MS = 1800;
+const SUBMIT_DEBOUNCE_MS = 1300;
 
 // A tiny valid WAV (header + one silent sample). Playing it from a
 // tap unlocks the HTMLAudioElement so a later face greeting can call
@@ -804,7 +805,7 @@ export default function AiAssistantPage() {
 
   const audio = useAudioQueue(!speakerOn, isMobile);
 
-  // Gender hint used to pick Kokoro's voice pack. Falls back to female
+  // Gender hint used to pick the voice adapter's default voice. Falls back to female
   // if the admin didn't set a gender on the assistant.
   const voiceGender = assistant?.gender === "male" ? "male" : "female";
 
@@ -1532,25 +1533,23 @@ function StatusBadges({
         {enroll.isPending ? "Enrolling…" : "Re-enroll"}
       </button>
       <Badge
-        ok={
-          !!tts?.enabled && !!tts?.model_present && !!tts?.voices_present
-        }
-        warn={!!tts?.enabled && (!tts?.model_present || !tts?.voices_present)}
+        ok={!!tts?.enabled && !!tts?.ready}
+        warn={!!tts?.enabled && !tts?.ready}
         label={
           tts === undefined
             ? "Voice…"
             : !tts.enabled
             ? "Voice off"
-            : !tts.model_present || !tts.voices_present
-            ? "Voice: download pending"
+            : !tts.ready
+            ? `Voice: ${tts.engine} not ready`
             : `Voice: ${tts.engine}`
         }
         title={
           tts === undefined
             ? undefined
-            : tts.initialized
-            ? `${tts.engine} ready.`
-            : `${tts.engine} not yet loaded — first clip downloads ~330 MB.`
+            : tts.fallback_engine && tts.fallback_engine !== tts.engine
+            ? `${tts.detail} Falls back to ${tts.fallback_engine}.`
+            : tts.detail
         }
       />
     </div>
@@ -2584,6 +2583,7 @@ function ChatPanel({
       let buf = "";
       let lastError: string | null = null;
       let assistantReply = "";
+      let ackSpoken = false;
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
@@ -2620,6 +2620,12 @@ function ChatPanel({
                   m.id === assistantMsg.id ? { ...m, fastAck: ackText } : m
                 )
               );
+              // Only the first ack is spoken; a later upgrade ack would
+              // just repeat it while the real answer is on its way.
+              if (!ackSpoken) {
+                ackSpoken = true;
+                audio.enqueue(ackText, { gender_hint: voiceGender });
+              }
             }
             // Agent step (thought, tool_call, tool_result, final, error).
             // The backend already persists these to agent_steps so the
